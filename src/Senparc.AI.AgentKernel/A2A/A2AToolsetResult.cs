@@ -1,4 +1,5 @@
 using A2A;
+using Microsoft.Agents.AI;
 using Microsoft.Extensions.AI;
 using Senparc.AI.Interfaces;
 using System;
@@ -30,11 +31,18 @@ namespace Senparc.AI.AgentKernel.A2A
         public string? CardDiscoveryError { get; init; }
 
         /// <summary>
+        /// Native Microsoft Agent Framework wrapper for the remote A2A agent.
+        /// </summary>
+        public AIAgent? RuntimeAgent { get; init; }
+
+        /// <summary>
         /// A2A client used to execute tool calls in LocalFunctionProxy mode.
         /// </summary>
         internal IA2AClient? RuntimeA2AClient { get; init; }
 
         internal HttpClient? RuntimeHttpClient { get; init; }
+
+        internal bool OwnsRuntimeHttpClient { get; init; }
 
         public ValueTask DisposeAsync()
         {
@@ -43,7 +51,10 @@ namespace Senparc.AI.AgentKernel.A2A
                 disposableClient.Dispose();
             }
 
-            RuntimeHttpClient?.Dispose();
+            if (OwnsRuntimeHttpClient)
+            {
+                RuntimeHttpClient?.Dispose();
+            }
             return ValueTask.CompletedTask;
         }
     }

@@ -1,6 +1,9 @@
+extern alias MAFA2A;
+
 using A2ASdk = global::A2A;
 using Microsoft.Agents.AI;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Logging;
 using Senparc.AI.Interfaces;
 using System;
 using System.Collections.Generic;
@@ -27,6 +30,28 @@ namespace Senparc.AI.AgentKernel.A2A
         /// Prepares an A2A tool collection from configuration for use in ChatOptions.Tools.
         /// </summary>
         public static async Task<A2AToolsetResult> PrepareAsync(A2AAgentOption option, string? resolvedBaseUrl = null)
+            => await PrepareCoreAsync(option, resolvedBaseUrl, null, null, CancellationToken.None).ConfigureAwait(false);
+
+        /// <summary>
+        /// Prepares an A2A toolset using a host-owned HttpClient and optional MAF logger factory.
+        /// </summary>
+        public static Task<A2AToolsetResult> PrepareAsync(
+            A2AAgentOption option,
+            HttpClient httpClient,
+            string? resolvedBaseUrl = null,
+            ILoggerFactory? loggerFactory = null,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(httpClient);
+            return PrepareCoreAsync(option, resolvedBaseUrl, httpClient, loggerFactory, cancellationToken);
+        }
+
+        private static async Task<A2AToolsetResult> PrepareCoreAsync(
+            A2AAgentOption option,
+            string? resolvedBaseUrl,
+            HttpClient? suppliedHttpClient,
+            ILoggerFactory? loggerFactory,
+            CancellationToken cancellationToken)
         {
             ArgumentNullException.ThrowIfNull(option);
 
@@ -47,7 +72,15 @@ namespace Senparc.AI.AgentKernel.A2A
                 throw new NotSupportedException($"This version currently supports only {A2AToolBindingMode.LocalFunctionProxy} mode.");
             }
 
-            var httpClient = CreateHttpClient(option.AuthorizationBearerToken);
+            var ownsHttpClient = suppliedHttpClient == null;
+            var httpClient = suppliedHttpClient ?? CreateHttpClient(option.AuthorizationBearerToken);
+            if (!string.IsNullOrWhiteSpace(option.AuthorizationBearerToken))
+            {
+                httpClient.DefaultRequestHeaders.Authorization =
+                    new System.Net.Http.Headers.AuthenticationHeaderValue(
+                        "Bearer",
+                        option.AuthorizationBearerToken);
+            }
             var cardResolver = new A2ASdk.A2ACardResolver(baseUri, httpClient, option.AgentCardPath, logger: null);
 
             A2ASdk.AgentCard? agentCard = null;
@@ -55,7 +88,7 @@ namespace Senparc.AI.AgentKernel.A2A
 
             try
             {
-                agentCard = await cardResolver.GetAgentCardAsync();
+                agentCard = await cardResolver.GetAgentCardAsync(cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -64,11 +97,15 @@ namespace Senparc.AI.AgentKernel.A2A
 
             if (agentCard == null)
             {
-                httpClient.Dispose();
+                if (ownsHttpClient)
+                {
+                    httpClient.Dispose();
+                }
                 throw new InvalidOperationException($"Failed to retrieve the A2A Agent Card: {cardDiscoveryError ?? "unknown error"}");
             }
 
             A2ASdk.IA2AClient? a2aClient = null;
+            AIAgent? runtimeAgent = null;
             try
             {
                 var clientOptions = new A2ASdk.A2AClientOptions();
@@ -77,7 +114,23 @@ namespace Senparc.AI.AgentKernel.A2A
                     clientOptions.PreferredBindings = [.. option.PreferredBindings];
                 }
 
-                a2aClient = A2ASdk.A2AClientFactory.Create(agentCard, httpClient, clientOptions);
+                runtimeAgent = await MAFA2A::A2A.A2ACardResolverExtensions.GetAIAgentAsync(
+                    cardResolver,
+                    new MAFA2A::Microsoft.Agents.AI.A2A.A2AAgentOptions
+                    {
+                        Id = option.AgentName ?? option.Name,
+                        Name = option.Name,
+                        Description = option.Description
+                    },
+                    httpClient,
+                    clientOptions,
+                    loggerFactory,
+                    cancellationToken).ConfigureAwait(false);
+                a2aClient = runtimeAgent.GetService<A2ASdk.IA2AClient>();
+                if (a2aClient == null)
+                {
+                    throw new InvalidOperationException("MAF A2A agent did not expose its runtime A2A client.");
+                }
                 var chatTools = BuildChatTools(option, a2aClient, agentCard);
 
                 return new A2AToolsetResult
@@ -90,8 +143,10 @@ namespace Senparc.AI.AgentKernel.A2A
                     DiscoveredSkillNames = agentCard.Skills?.Select(s => s.Name ?? s.Id).Where(s => !string.IsNullOrWhiteSpace(s)).Cast<string>().ToList() ?? [],
                     ChatTools = chatTools,
                     CardDiscoveryError = cardDiscoveryError,
+                    RuntimeAgent = runtimeAgent,
                     RuntimeA2AClient = a2aClient,
-                    RuntimeHttpClient = httpClient
+                    RuntimeHttpClient = httpClient,
+                    OwnsRuntimeHttpClient = ownsHttpClient
                 };
             }
             catch
@@ -101,7 +156,10 @@ namespace Senparc.AI.AgentKernel.A2A
                     disposable.Dispose();
                 }
 
-                httpClient.Dispose();
+                if (ownsHttpClient)
+                {
+                    httpClient.Dispose();
+                }
                 throw;
             }
         }
@@ -298,7 +356,7 @@ namespace Senparc.AI.AgentKernel.A2A
                 }
 
                 var payload = BuildPayload(input, skill);
-                var response = await A2ASdk.A2AClientExtensions.SendMessageAsync(
+                var response = await global::A2A.A2AClientExtensions.SendMessageAsync(
                     client,
                     payload,
                     A2ASdk.Role.User,
