@@ -2,6 +2,7 @@
 bin/
 obj/
 *.user
+/.vscode/settings.json
 /BuildOutPut
 appsettings.test.json
 appsettings.Development.json

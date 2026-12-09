@@ -99,6 +99,9 @@ public interface IWorkBuddyClient : IDisposable
 
 public static class WorkBuddyClientFactory
 {
+    public const string RequestHeaderName = "X-CodeBuddy-Request";
+    public const string RequestHeaderValue = "1";
+
     public static IWorkBuddyClient Create(
         WorkBuddyClientOptions options,
         HttpMessageHandler? handler = null)
@@ -111,13 +114,7 @@ public static class WorkBuddyClientFactory
         }
 
         var client = handler == null ? new HttpClient() : new HttpClient(handler);
-        client.BaseAddress = NormalizeBaseAddress(options.BaseAddress);
-        client.Timeout = options.Timeout;
-        if (!string.IsNullOrWhiteSpace(options.BearerToken))
-        {
-            client.DefaultRequestHeaders.Authorization =
-                new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", options.BearerToken);
-        }
+        ConfigureClient(client, options);
 
         return new WorkBuddyHttpClient(client, options.ApiPrefix, ownsClient: true);
     }
@@ -154,6 +151,10 @@ public static class WorkBuddyClientFactory
     {
         client.BaseAddress = NormalizeBaseAddress(options.BaseAddress);
         client.Timeout = options.Timeout;
+        if (!client.DefaultRequestHeaders.Contains(RequestHeaderName))
+        {
+            client.DefaultRequestHeaders.TryAddWithoutValidation(RequestHeaderName, RequestHeaderValue);
+        }
         client.DefaultRequestHeaders.Authorization =
             string.IsNullOrWhiteSpace(options.BearerToken)
                 ? null
@@ -178,6 +179,12 @@ public sealed class WorkBuddyHttpClient : IWorkBuddyClient, IDisposable
         _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
         _apiPrefix = string.IsNullOrWhiteSpace(apiPrefix) ? "/api/v1" : "/" + apiPrefix.Trim('/');
         _ownsClient = ownsClient;
+        if (!_httpClient.DefaultRequestHeaders.Contains(WorkBuddyClientFactory.RequestHeaderName))
+        {
+            _httpClient.DefaultRequestHeaders.TryAddWithoutValidation(
+                WorkBuddyClientFactory.RequestHeaderName,
+                WorkBuddyClientFactory.RequestHeaderValue);
+        }
     }
 
     public async Task<WorkBuddyCapabilities> GetCapabilitiesAsync(CancellationToken cancellationToken = default)
@@ -201,7 +208,7 @@ public sealed class WorkBuddyHttpClient : IWorkBuddyClient, IDisposable
         using var document = await JsonDocument.ParseAsync(
             await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false),
             cancellationToken: cancellationToken).ConfigureAwait(false);
-        var values = Array(document.RootElement, "capabilities", "features", "tools");
+        var values = Array(UnwrapData(document.RootElement), "capabilities", "features", "tools");
         var set = values.ToHashSet(StringComparer.OrdinalIgnoreCase);
         return new WorkBuddyCapabilities
         {
@@ -221,7 +228,7 @@ public sealed class WorkBuddyHttpClient : IWorkBuddyClient, IDisposable
         using var document = await JsonDocument.ParseAsync(
             await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false),
             cancellationToken: cancellationToken).ConfigureAwait(false);
-        var root = document.RootElement;
+        var root = UnwrapData(document.RootElement);
         var array = root.ValueKind == JsonValueKind.Array ? root : Property(root, "sessions", "items", "data");
         return array.ValueKind == JsonValueKind.Array
             ? array.EnumerateArray().Select(MapSession).ToArray()
@@ -238,14 +245,38 @@ public sealed class WorkBuddyHttpClient : IWorkBuddyClient, IDisposable
             throw new ArgumentException("WorkBuddy prompt is required.", nameof(request));
         }
 
+        var messageId = Guid.NewGuid().ToString("N");
+        var conversationId = string.IsNullOrWhiteSpace(request.SessionId)
+            ? messageId
+            : request.SessionId.Trim();
+
         using var response = await _httpClient.PostAsJsonAsync(
             Path("runs"),
             new
             {
-                prompt = request.Prompt,
-                session_id = request.SessionId,
-                cwd = request.WorkingDirectory,
-                environment = request.Environment
+                id = messageId,
+                type = "message",
+                version = "1.0",
+                source = new
+                {
+                    platform = "generic",
+                    sender = new
+                    {
+                        id = "ncf",
+                        name = "NCF WorkBuddy Connector"
+                    },
+                    conversation = new
+                    {
+                        id = conversationId,
+                        type = "direct"
+                    }
+                },
+                payload = new
+                {
+                    text = request.Prompt,
+                    cwd = request.WorkingDirectory,
+                    environment = request.Environment
+                }
             },
             JsonOptions,
             cancellationToken).ConfigureAwait(false);
@@ -393,17 +424,27 @@ public sealed class WorkBuddyHttpClient : IWorkBuddyClient, IDisposable
         Raw = item.Clone()
     };
 
-    private static WorkBuddyRunInfo MapRun(JsonElement item) => new()
+    private static WorkBuddyRunInfo MapRun(JsonElement item)
     {
-        Id = String(item, "id", "run_id", "runId", "task_id", "taskId") ?? string.Empty,
-        Status = ParseStatus(String(item, "status", "state")),
-        SessionId = String(item, "session_id", "sessionId"),
-        Output = String(item, "output", "result", "content", "message"),
-        Error = String(item, "error", "error_message", "errorMessage"),
-        CreatedAt = Date(item, "created_at", "createdAt"),
-        CompletedAt = Date(item, "completed_at", "completedAt", "finished_at"),
-        Raw = item.Clone()
-    };
+        var data = UnwrapData(item);
+        return new WorkBuddyRunInfo
+        {
+            Id = String(data, "id", "run_id", "runId", "task_id", "taskId") ?? string.Empty,
+            Status = ParseStatus(String(data, "status", "state")),
+            SessionId = String(data, "session_id", "sessionId"),
+            Output = String(data, "output", "result", "content", "message"),
+            Error = String(data, "error", "error_message", "errorMessage"),
+            CreatedAt = Date(data, "created_at", "createdAt"),
+            CompletedAt = Date(data, "completed_at", "completedAt", "finished_at"),
+            Raw = data.Clone()
+        };
+    }
+
+    private static JsonElement UnwrapData(JsonElement root)
+    {
+        var data = Property(root, "data");
+        return data.ValueKind is JsonValueKind.Object or JsonValueKind.Array ? data : root;
+    }
 
     private static WorkBuddyRunEvent MapEvent(string runId, string eventName, string eventId, string data)
     {
@@ -450,7 +491,7 @@ public sealed class WorkBuddyHttpClient : IWorkBuddyClient, IDisposable
     private static WorkBuddyRunStatus ParseStatus(string? value)
         => value?.Trim().ToLowerInvariant() switch
         {
-            "queued" or "pending" or "created" => WorkBuddyRunStatus.Queued,
+            "queued" or "pending" or "created" or "accepted" => WorkBuddyRunStatus.Queued,
             "running" or "started" or "in_progress" or "in-progress" => WorkBuddyRunStatus.Running,
             "waiting" or "paused" or "awaiting_approval" => WorkBuddyRunStatus.Waiting,
             "completed" or "complete" or "finished" or "success" or "succeeded" => WorkBuddyRunStatus.Completed,

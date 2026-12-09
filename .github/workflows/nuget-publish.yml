@@ -1,0 +1,213 @@
+name: Build and publish NuGet packages
+
+on:
+  pull_request:
+    branches:
+      - master
+  push:
+    branches:
+      - master
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish generated packages to nuget.org using GitHub OIDC
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and collect NuGet packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    concurrency:
+      group: nuget-package-build-${{ github.ref }}
+      cancel-in-progress: true
+    env:
+      BUILD_CONFIGURATION: Release
+      PACKAGE_DIRECTORY: ${{ github.workspace }}/artifacts/packages
+      SOLUTION: src/Senparc.AI.sln
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up .NET SDK
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Verify .NET SDK and package output paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet --info
+          sdk_version="$(dotnet --version)"
+          case "$sdk_version" in
+            10.*) ;;
+            *)
+              echo "::error::This workflow requires a .NET 10 SDK, but found $sdk_version."
+              exit 1
+              ;;
+          esac
+
+          properties="$(
+            dotnet msbuild src/Senparc.AI/Senparc.AI.csproj \
+              -p:Configuration="$BUILD_CONFIGURATION" \
+              -p:PackageOutputPath="$PACKAGE_DIRECTORY" \
+              -getProperty:OutputPath,DocumentationFile,PackageOutputPath
+          )"
+          echo "$properties"
+          jq -e '
+            .Properties.OutputPath | contains("BuildOutPut/netstandard2.1/")
+          ' <<< "$properties" > /dev/null
+          jq -e --arg package_directory "$PACKAGE_DIRECTORY" '
+            (.Properties.PackageOutputPath | rtrimstr("/")) == ($package_directory | rtrimstr("/"))
+          ' <<< "$properties" > /dev/null
+
+      - name: Restore solution
+        run: dotnet restore "$SOLUTION"
+
+      - name: Build solution and generate packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$PACKAGE_DIRECTORY"
+          dotnet build "$SOLUTION" \
+            --configuration "$BUILD_CONFIGURATION" \
+            --no-restore \
+            --disable-build-servers \
+            --maxcpucount:1 \
+            -p:PackageOutputPath="$PACKAGE_DIRECTORY"
+
+      - name: Validate generated NuGet packages
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          projects_file="$(mktemp)"
+          trap 'rm -f "$projects_file"' EXIT
+          dotnet sln "$SOLUTION" list | grep '\.csproj$' > "$projects_file"
+          validated_count=0
+
+          while IFS= read -r project; do
+            properties="$(
+              dotnet msbuild "src/$project" \
+                -p:Configuration="$BUILD_CONFIGURATION" \
+                -p:PackageOutputPath="$PACKAGE_DIRECTORY" \
+                -getProperty:GeneratePackageOnBuild,IsPackable,PackageId,PackageVersion
+            )"
+
+            generate_on_build="$(jq -r '.Properties.GeneratePackageOnBuild // ""' <<< "$properties")"
+            if [[ "$generate_on_build" != "true" ]]; then
+              continue
+            fi
+
+            is_packable="$(jq -r '.Properties.IsPackable // ""' <<< "$properties")"
+            package_id="$(jq -r '.Properties.PackageId // ""' <<< "$properties")"
+            package_version="$(jq -r '.Properties.PackageVersion // ""' <<< "$properties")"
+
+            if [[ "$is_packable" != "true" || -z "$package_id" || -z "$package_version" ]]; then
+              echo "::error::Invalid packaging properties for $project."
+              exit 1
+            fi
+
+            package_path="$PACKAGE_DIRECTORY/$package_id.$package_version.nupkg"
+            if [[ ! -f "$package_path" ]]; then
+              echo "::error::Expected package was not generated: $package_path"
+              exit 1
+            fi
+
+            ((validated_count += 1))
+          done < "$projects_file"
+
+          package_count="$(find "$PACKAGE_DIRECTORY" -maxdepth 1 -type f -name 'Senparc.AI.*.nupkg' | wc -l | tr -d ' ')"
+          if [[ "$validated_count" -eq 0 || "$package_count" -eq 0 ]]; then
+            echo "::error::No Senparc.AI NuGet packages were generated."
+            exit 1
+          fi
+
+          echo "Validated $validated_count packable project(s) and $package_count Senparc.AI NuGet package(s)."
+          find "$PACKAGE_DIRECTORY" -maxdepth 1 -type f -name 'Senparc.AI.*.nupkg' -exec basename {} \; | sort
+
+      - name: Upload NuGet packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: nuget-packages-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/packages/
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Publish packages to nuget.org
+    needs: build
+    if: >-
+      (github.event_name == 'workflow_dispatch' &&
+       inputs.publish == true &&
+       github.ref == 'refs/heads/master') ||
+      (github.event_name == 'push' &&
+       github.ref == 'refs/heads/master' &&
+       vars.ENABLE_GITHUB_NUGET_PUBLISH == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    environment: nuget-production
+    concurrency:
+      group: nuget-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Download NuGet packages
+        uses: actions/download-artifact@v4
+        with:
+          name: nuget-packages-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/packages
+
+      - name: Set up .NET SDK
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      - name: NuGet login with GitHub OIDC
+        id: nuget-login
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
+        with:
+          user: ${{ secrets.NUGET_USER }}
+
+      - name: Push NuGet packages
+        env:
+          NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
+          PACKAGE_DIRECTORY: ${{ github.workspace }}/artifacts/packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+
+          packages=("$PACKAGE_DIRECTORY"/Senparc.AI.*.nupkg)
+          if [[ "${#packages[@]}" -eq 0 ]]; then
+            echo "::error::No Senparc.AI NuGet package was found."
+            exit 1
+          fi
+
+          for package in "${packages[@]}"; do
+            echo "Publishing $(basename "$package")"
+            if ! dotnet nuget push "$package" \
+              --source "https://api.nuget.org/v3/index.json" \
+              --api-key "$NUGET_API_KEY" \
+              --skip-duplicate \
+              --timeout 3600; then
+              echo "::error::Failed to publish $(basename "$package")."
+              exit 1
+            fi
+          done
+
+          {
+            echo "## NuGet publishing summary"
+            echo
+            echo "Published or verified ${#packages[@]} Senparc.AI package(s) against nuget.org."
+          } >> "$GITHUB_STEP_SUMMARY"

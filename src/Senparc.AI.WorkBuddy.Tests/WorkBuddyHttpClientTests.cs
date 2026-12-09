@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text;
+using System.Text.Json;
 using Senparc.AI.WorkBuddy;
 
 namespace Senparc.AI.WorkBuddy.Tests;
@@ -26,6 +27,77 @@ public class WorkBuddyHttpClientTests
         Assert.AreEqual("run-1", result.Id);
         Assert.AreEqual(WorkBuddyRunStatus.Queued, result.Status);
         Assert.AreEqual("session-1", result.SessionId);
+    }
+
+    [TestMethod]
+    public async Task StartRunAsync_SendsCodeBuddyHeaderAndUnwrapsDataEnvelope()
+    {
+        var handler = new StubHttpMessageHandler((request, _) =>
+        {
+            Assert.IsTrue(request.Headers.TryGetValues(
+                WorkBuddyClientFactory.RequestHeaderName,
+                out var values));
+            Assert.AreEqual("1", values.Single());
+            return Task.FromResult(JsonResponse(
+                """{"data":{"runId":"run-envelope","status":"running"}}"""));
+        });
+
+        using var client = new WorkBuddyHttpClient(
+            new HttpClient(handler) { BaseAddress = new Uri("http://127.0.0.1:8080") });
+
+        var result = await client.StartRunAsync(new WorkBuddyRunRequest { Prompt = "hello" });
+
+        Assert.AreEqual("run-envelope", result.Id);
+        Assert.AreEqual(WorkBuddyRunStatus.Running, result.Status);
+    }
+
+    [TestMethod]
+    public async Task StartRunAsync_SendsGatewayProtocolMessage()
+    {
+        var handler = new StubHttpMessageHandler(async (request, _) =>
+        {
+            using var document = JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
+            var root = document.RootElement;
+
+            Assert.IsTrue(root.TryGetProperty("id", out var id));
+            Assert.AreEqual(JsonValueKind.String, id.ValueKind);
+            Assert.AreEqual("message", root.GetProperty("type").GetString());
+            Assert.AreEqual("generic", root.GetProperty("source").GetProperty("platform").GetString());
+            Assert.AreEqual("direct", root.GetProperty("source").GetProperty("conversation").GetProperty("type").GetString());
+            Assert.AreEqual("hello", root.GetProperty("payload").GetProperty("text").GetString());
+
+            return JsonResponse(
+                """{"data":{"runId":"run-protocol","status":"accepted"}}""");
+        });
+
+        using var client = new WorkBuddyHttpClient(
+            new HttpClient(handler) { BaseAddress = new Uri("http://127.0.0.1:8080") });
+
+        var result = await client.StartRunAsync(new WorkBuddyRunRequest { Prompt = "hello" });
+
+        Assert.AreEqual("run-protocol", result.Id);
+        Assert.AreEqual(WorkBuddyRunStatus.Queued, result.Status);
+    }
+
+    [TestMethod]
+    public async Task ListSessionsAsync_UnwrapsDataSessionsEnvelope()
+    {
+        var handler = new StubHttpMessageHandler((request, _) =>
+        {
+            Assert.AreEqual(HttpMethod.Get, request.Method);
+            Assert.AreEqual("/api/v1/sessions", request.RequestUri?.AbsolutePath);
+            return Task.FromResult(JsonResponse(
+                """{"data":{"sessions":[{"id":"session-1","name":"Demo","status":"active"}]}}"""));
+        });
+
+        using var client = new WorkBuddyHttpClient(
+            new HttpClient(handler) { BaseAddress = new Uri("http://127.0.0.1:8080") });
+
+        var sessions = await client.ListSessionsAsync();
+
+        Assert.AreEqual(1, sessions.Count);
+        Assert.AreEqual("session-1", sessions[0].Id);
+        Assert.AreEqual("Demo", sessions[0].Name);
     }
 
     [TestMethod]

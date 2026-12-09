@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
-    <Version>0.1.0-preview.3</Version>
+    <Version>0.1.0-preview.5</Version>
     <AssemblyName>Senparc.AI.WorkBuddy</AssemblyName>
     <RootNamespace>Senparc.AI.WorkBuddy</RootNamespace>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -18,7 +18,7 @@
     <PackageTags>Senparc,AI,WorkBuddy,CodeBuddy,ACP,Agent</PackageTags>
     <Configurations>Debug;Release;Test</Configurations>
     <PackageReleaseNotes>
-      [2026-12-07] v0.1.0-preview.3 Add host-owned HttpClient injection for NCF/CO2NET integration boundaries.
+      [2026-12-08] v0.1.0-preview.4 Add required CodeBuddy request header and unwrap API data envelopes.
       1. Add typed run, session, cancellation, and SSE event contracts.
       2. Add an MAF-compatible Microsoft.Extensions.AI toolset builder.
       3. Keep transport and protocol details independent from NCF.
