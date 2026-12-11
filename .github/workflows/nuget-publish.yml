@@ -3,10 +3,10 @@ name: Build and publish NuGet packages
 on:
   pull_request:
     branches:
-      - master
+      - main
   push:
     branches:
-      - master
+      - main
   workflow_dispatch:
     inputs:
       publish:
@@ -49,7 +49,7 @@ jobs:
           case "$sdk_version" in
             10.*) ;;
             *)
-              echo "::error::This workflow requires a .NET 10 SDK, but found $sdk_version."
+              echo "::error::global.json did not select a .NET 10 SDK, but found $sdk_version."
               exit 1
               ;;
           esac
@@ -147,9 +147,9 @@ jobs:
     if: >-
       (github.event_name == 'workflow_dispatch' &&
        inputs.publish == true &&
-       github.ref == 'refs/heads/master') ||
+       github.ref == 'refs/heads/main') ||
       (github.event_name == 'push' &&
-       github.ref == 'refs/heads/master' &&
+       github.ref == 'refs/heads/main' &&
        vars.ENABLE_GITHUB_NUGET_PUBLISH == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 90
