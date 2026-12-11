@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Version>0.1.0-preview.6</Version>
+    <AssemblyName>Senparc.AI.WorkBuddy</AssemblyName>
+    <RootNamespace>Senparc.AI.WorkBuddy</RootNamespace>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>13.0</LangVersion>
+    <GeneratePackageOnBuild Condition="'$(Configuration)' == 'Release'">true</GeneratePackageOnBuild>
+    <PackageId>Senparc.AI.WorkBuddy</PackageId>
+    <Description>Senparc.AI WorkBuddy HTTP and run-streaming client for MAF, MCP, and NCF integrations.</Description>
+    <Copyright>Senparc Copyright © 2004~2026</Copyright>
+    <Authors>Senparc</Authors>
+    <Owners>Senparc</Owners>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/Senparc/Senparc.AI</RepositoryUrl>
+    <PackageTags>Senparc,AI,WorkBuddy,CodeBuddy,ACP,Agent</PackageTags>
+    <Configurations>Debug;Release;Test</Configurations>
+    <PackageReleaseNotes>
+      [2026-12-08] v0.1.0-preview.4 Add required CodeBuddy request header and unwrap API data envelopes.
+      1. Add typed run, session, cancellation, and SSE event contracts.
+      2. Add an MAF-compatible Microsoft.Extensions.AI toolset builder.
+      3. Keep transport and protocol details independent from NCF.
+    </PackageReleaseNotes>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Senparc.AI\Senparc.AI.csproj" />
+    <PackageReference Include="Microsoft.Extensions.AI" Version="10.11.0" />
+  </ItemGroup>
+</Project>
