@@ -5,7 +5,7 @@ obj/
 /.vscode/settings.json
 /BuildOutPut
 appsettings.test.json
-appsettings.Development.json
+**/*.Development.json
 /src/Senparc.AI.Kernel.Tests/App_Data/SenparcTraceLog
 *.DS_Store
 /Samples/Senparc.AI.Samples.Consoles/Properties/PublishProfiles
